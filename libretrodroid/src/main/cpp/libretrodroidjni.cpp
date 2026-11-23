@@ -23,7 +23,6 @@
 #include <string>
 #include <vector>
 #include <unordered_set>
-#include <mutex>
 #include <optional>
 
 #include "libretrodroid.h"
@@ -186,7 +185,6 @@ JNIEXPORT jboolean JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_unseri
 
     } catch (std::exception &exception) {
         LOGE("Error in unserializeState: %s", exception.what());
-        JavaUtils::throwRetroException(env, ERROR_SERIALIZATION);
         return JNI_FALSE;
     }
 }
@@ -205,7 +203,6 @@ JNIEXPORT jbyteArray JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_seri
 
     } catch (std::exception &exception) {
         LOGE("Error in serializeState: %s", exception.what());
-        JavaUtils::throwRetroException(env, ERROR_SERIALIZATION);
     }
 
     return nullptr;
@@ -255,11 +252,9 @@ JNIEXPORT jboolean JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_unseri
 
     } catch (std::exception &exception) {
         LOGE("Error in unserializeSRAM: %s", exception.what());
-        JavaUtils::throwRetroException(env, ERROR_SERIALIZATION);
         return JNI_FALSE;
     }
 
-    return JNI_TRUE;
 }
 
 JNIEXPORT jbyteArray JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_serializeSRAM(
@@ -276,7 +271,6 @@ JNIEXPORT jbyteArray JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_seri
 
     } catch (std::exception &exception) {
         LOGE("Error in serializeSRAM: %s", exception.what());
-        JavaUtils::throwRetroException(env, ERROR_SERIALIZATION);
     }
 
     return nullptr;
@@ -303,11 +297,16 @@ JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_onSurfaceC
     LibretroDroid::getInstance().onSurfaceChanged(width, height);
 }
 
-JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_onSurfaceCreated(
+JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_onContextCreated(
     JNIEnv* env,
     jclass obj
 ) {
-    LibretroDroid::getInstance().onSurfaceCreated();
+    try {
+        LibretroDroid::getInstance().onContextCreated();
+    } catch (const std::exception& exception) {
+        LOGE("Error creating context: %s", exception.what());
+        JavaUtils::throwRetroException(env, ERROR_GENERIC);
+    }
 }
 
 JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_onMotionEvent(
@@ -402,7 +401,6 @@ JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_create(
             preferLowLatencyAudio,
             enableVirtualFileSystem,
             enableMicrophone,
-            skipDuplicateFrames,
             parsedConfig,
             deviceLanguage.stdString()
         );
@@ -525,26 +523,28 @@ JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_pause(
     }
 }
 
-JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_step(
+JNIEXPORT jboolean JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_step(
     JNIEnv* env,
     jclass obj,
-    jobject glRetroView
+    jobject callbacks
 ) {
-    LibretroDroid::getInstance().step();
-
-    if (LibretroDroid::getInstance().requiresVideoRefresh()) {
-        LibretroDroid::getInstance().clearRequiresVideoRefresh();
-        jclass cls = env->GetObjectClass(glRetroView);
-        jmethodID requestAspectRatioUpdate = env->GetMethodID(cls, "refreshAspectRatio", "()V");
-        env->CallVoidMethod(glRetroView, requestAspectRatioUpdate);
-    }
-
-    if (LibretroDroid::getInstance().isRumbleEnabled()) {
-        LibretroDroid::getInstance().handleRumbleUpdates([&](int port, float weak, float strong) {
-            jclass cls = env->GetObjectClass(glRetroView);
-            jmethodID sendRumbleStrengthMethodID = env->GetMethodID(cls, "sendRumbleEvent", "(IFF)V");
-            env->CallVoidMethod(glRetroView, sendRumbleStrengthMethodID, port, weak, strong);
-        });
+    try {
+        bool frameSubmitted = LibretroDroid::getInstance().step();
+        if (LibretroDroid::getInstance().isRumbleEnabled()) {
+            jclass cls = env->GetObjectClass(callbacks);
+            jmethodID onRumbleEvent = env->GetMethodID(cls, "onRumbleEvent", "(IFF)V");
+            if (onRumbleEvent != nullptr) {
+                LibretroDroid::getInstance().handleRumbleUpdates([&](int port, float weak, float strong) {
+                    if (!env->ExceptionCheck()) env->CallVoidMethod(callbacks, onRumbleEvent, port, weak, strong);
+                });
+            }
+            env->DeleteLocalRef(cls);
+        }
+        return frameSubmitted ? JNI_TRUE : JNI_FALSE;
+    } catch (const std::exception& exception) {
+        LOGE("Error rendering frame: %s", exception.what());
+        JavaUtils::throwRetroException(env, ERROR_GENERIC);
+        return JNI_FALSE;
     }
 }
 
