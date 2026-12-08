@@ -78,6 +78,7 @@ public:
     void updateShaderType(ShaderManager::Config shaderConfig);
 
     void renderFrame();
+    void renderScreenshot(GLuint framebuffer, unsigned width, unsigned height);
 
     void onNewFrame(const void *data, unsigned width, unsigned height, size_t pitch);
 
@@ -93,6 +94,8 @@ private:
     float getTextureHeight();
 
     void initializeRenderer(RenderingOptions renderingOptions);
+
+    void renderFrame(GLuint targetFramebuffer, bool showBackground);
 
 private:
     ShaderManager::Config requestedShaderConfig = ShaderManager::Config {

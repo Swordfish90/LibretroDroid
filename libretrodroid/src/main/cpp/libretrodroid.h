@@ -78,6 +78,7 @@ public:
     );
     void resume();
     bool step();
+    void renderScreenshot(unsigned framebuffer, unsigned width, unsigned height);
     void pause();
     void destroy();
 

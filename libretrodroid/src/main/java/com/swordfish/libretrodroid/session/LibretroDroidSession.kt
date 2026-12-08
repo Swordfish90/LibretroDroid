@@ -1,371 +1,278 @@
 package com.swordfish.libretrodroid.session
 
+import android.graphics.Bitmap
 import android.graphics.RectF
-import android.opengl.EGL14
-import android.opengl.EGLConfig
-import android.opengl.EGLSurface
-import android.util.Log
-import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.MainThread
 import androidx.graphics.opengl.GLRenderer
-import androidx.graphics.opengl.egl.EGLConfigAttributes
 import androidx.graphics.opengl.egl.EGLManager
-import androidx.graphics.opengl.egl.EGLSpec
 import com.swordfish.libretrodroid.Controller
 import com.swordfish.libretrodroid.DetachedVirtualFile
 import com.swordfish.libretrodroid.KtUtils.awaitUninterruptibly
-import com.swordfish.libretrodroid.KtUtils.joinUninterruptibly
 import com.swordfish.libretrodroid.KtUtils.runOnUIThread
 import com.swordfish.libretrodroid.LibretroDroid
-import com.swordfish.libretrodroid.RetroException
 import com.swordfish.libretrodroid.RumbleEvent
 import com.swordfish.libretrodroid.ShaderConfig
 import com.swordfish.libretrodroid.Variable
 import com.swordfish.libretrodroid.ViewportAlignment
 import com.swordfish.libretrodroid.toNativeShader
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.completeWith
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import java.util.concurrent.CountDownLatch
 import kotlin.properties.Delegates
 
-// TODO 1.0 This class should be exposed
-internal class LibretroDroidSession(
-    private val config: SessionConfig
-) {
+object LibretroDroidSession {
+    private lateinit var config: SessionConfig
+    private var teardown = CountDownLatch(1)
+    private val errorEvents = MutableSharedFlow<Throwable>(replay = 1)
+    private val rumble = MutableSharedFlow<RumbleEvent>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val errors = errorEvents.asSharedFlow()
+    val rumbleEvents = rumble.asSharedFlow()
 
-    enum class Event { Created } // TODO 1.0 This should be deprecated
-
-    private var failure: Throwable? = null
-    private val nativeTeardownComplete = CountDownLatch(1)
-    @Volatile private var ownerThread: Thread? = null
-    private var isResumed = false
-    private var framePending = false
-    @Volatile private var renderTarget: GLRenderer.RenderTarget? = null
-
-    private val eventFlow = MutableSharedFlow<Event>(1, 1, BufferOverflow.DROP_OLDEST)
-    private val errorFlow = MutableSharedFlow<Int>(1, 1, BufferOverflow.DROP_OLDEST)
-    private val rumbleFlow = MutableSharedFlow<RumbleEvent>(0, 64, BufferOverflow.DROP_OLDEST)
-
-    val events = eventFlow.asSharedFlow()
-    val errors = errorFlow.asSharedFlow()
-    val rumbleEvents = rumbleFlow.asSharedFlow()
-
-    private val nativeCallbacks = object : LibretroDroid.NativeCallbacks {
-        override fun onRumbleEvent(port: Int, strengthWeak: Float, strengthStrong: Float) {
-            rumbleFlow.tryEmit(RumbleEvent(port, strengthWeak, strengthStrong))
-        }
+    private val callbacks = LibretroDroid.NativeCallbacks { port, weak, strong ->
+        rumble.tryEmit(RumbleEvent(port, weak, strong))
     }
+    @Volatile private var activeRenderer: LibretroDroidRenderer? = null
+
+    @Volatile private var failure: Throwable? = null
+    private lateinit var eglManager: EGLManager
 
     var audioEnabled: Boolean by Delegates.observable(true) { _, _, value ->
-        dispatch { LibretroDroid.setAudioEnabled(value) }
+        send { LibretroDroid.setAudioEnabled(value) }
     }
+
     var frameSpeed: Int by Delegates.observable(1) { _, _, value ->
-        dispatch { LibretroDroid.setFrameSpeed(value) }
+        send { LibretroDroid.setFrameSpeed(value) }
     }
-    var shader: ShaderConfig by Delegates.observable(config.shader) { _, _, value ->
-        dispatch { LibretroDroid.setShaderConfig(value.toNativeShader()) }
+
+    var shader: ShaderConfig by Delegates.observable(ShaderConfig.Default) { _, _, value ->
+        send { LibretroDroid.setShaderConfig(value.toNativeShader()) }
     }
+
     var viewport: RectF by Delegates.observable(RectF(0f, 0f, 1f, 1f)) { _, _, value ->
         val rect = RectF(value)
-        dispatch { LibretroDroid.setViewport(rect.left, rect.top, rect.width(), rect.height()) }
-    }
-    var viewportAlignment: ViewportAlignment by Delegates.observable(config.viewportAlignment) { _, _, value ->
-        dispatch { LibretroDroid.setViewportAlignment(value.value) }
+        send { LibretroDroid.setViewport(rect.left, rect.top, rect.width(), rect.height()) }
     }
 
-    private val eglSession = LibretroDroidEglSession(config.glesVersion)
-    private val renderer = buildGLRenderer()
+    var viewportAlignment: ViewportAlignment by Delegates.observable(ViewportAlignment.CENTER) { _, _, value ->
+        send { LibretroDroid.setViewportAlignment(value.value) }
+    }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @MainThread
-    fun create() {
-        synchronized(sessionLock) {
-            check(ownerThread == null) { "A session can only be created once" }
-            check(activeSession == null) { "Only one libretro session can be active" }
-            activeSession = this
-            renderer.start()
-        }
-    }
+    fun create(
+        config: SessionConfig,
+        initialSram: ByteArray? = null,
+        initialState: InitialState? = null
+    ) {
+        check(activeRenderer == null) { "A session is already active" }
+        this.config = config
 
-    @MainThread
-    fun resume() {
-        dispatch {
-            LibretroDroid.resume()
-            isResumed = true
-            render()
-        }
-    }
+        teardown = CountDownLatch(1)
+        failure = null
+        audioEnabled = true
+        frameSpeed = 1
+        shader = config.shader
+        viewport = RectF(0f, 0f, 1f, 1f)
+        viewportAlignment = config.viewportAlignment
+        errorEvents.resetReplayCache()
 
-    @MainThread
-    fun pause() {
-        dispatch {
-            isResumed = false
-            LibretroDroid.pause()
-        }
+        val renderer = LibretroDroidRenderer(config.glesVersion, callbacks, ::fail)
+        renderer.registerEGLContextCallback(object : GLRenderer.EGLContextCallback {
+            override fun onEGLContextCreated(eglManager: EGLManager) {
+                LibretroDroidSession.eglManager = eglManager
+                try {
+                    eglManager.makeCurrent(eglManager.defaultSurface)
+                    initialize(eglManager, initialSram, initialState)
+                } catch (error: Throwable) {
+                    fail(error)
+                }
+            }
+
+            override fun onEGLContextDestroyed(eglManager: EGLManager) {
+                try {
+                    eglManager.makeCurrent(eglManager.defaultSurface)
+                    LibretroDroid.destroy()
+                } catch (error: Throwable) {
+                    fail(error)
+                } finally {
+                    teardown.countDown()
+                }
+            }
+        })
+        activeRenderer = renderer
+        activeRenderer?.start()
     }
 
     @MainThread
     fun destroy() {
-        stop()
-        nativeTeardownComplete.awaitUninterruptibly()
-        ownerThread?.joinUninterruptibly()
+        val currentRenderer = activeRenderer ?: return
+        currentRenderer.stop()
+        teardown.awaitUninterruptibly()
+        activeRenderer = null
     }
 
     @MainThread
-    fun attach(surfaceView: SurfaceView) {
-        check(renderTarget == null) { "Detach the previous view before attaching another" }
-        renderTarget = renderer.attach(surfaceView, object : GLRenderer.RenderCallback {
-            override fun onSurfaceCreated(
-                spec: EGLSpec,
-                config: EGLConfig,
-                surface: Surface,
-                width: Int,
-                height: Int,
-            ): EGLSurface? {
-                if (renderTarget == null || failure != null) return null
-                val createSurfaceResult = runCatching {
-                    LibretroDroid.onSurfaceChanged(width, height)
-                    spec.eglCreateWindowSurface(config, surface, null).also {
-                        check(it != EGL14.EGL_NO_SURFACE) { "Cannot create the window EGL surface" }
-                    }
-                }
-                createSurfaceResult.onFailure(::fail)
-                return createSurfaceResult.getOrNull()
-            }
-
-            override fun onDrawFrame(eglManager: EGLManager) {
-                if (!isResumed || renderTarget == null) return
-                val stepResult = runCatching {
-                    eglSession.swapRequested = LibretroDroid.step(nativeCallbacks)
-                }
-                stepResult.onFailure(::fail)
-                render()
-            }
-        })
-        renderTarget?.requestRender()
+    fun attach(view: SurfaceView) {
+        activeRenderer?.attach(view)
     }
 
     @MainThread
     fun detach() {
-        val currentRenderTarget = renderTarget ?: return
-        renderTarget = null
-        val detachmentComplete = CountDownLatch(1)
-        currentRenderTarget.detach(false) { detachmentComplete.countDown() }
-        detachmentComplete.awaitUninterruptibly()
+        activeRenderer?.detach()
+    }
+
+    fun start() {
+        send { activeRenderer?.resume() }
+    }
+
+    fun stop() {
+        send { activeRenderer?.pause() }
+    }
+
+    suspend fun takeScreenshot(maxWidth: Int, maxHeight: Int): Bitmap {
+        return execute { ScreenshotTaker.takeScreenshot(eglManager, maxWidth, maxHeight) }
     }
 
     suspend fun serializeState(): ByteArray {
-        return dispatch { LibretroDroid.serializeState() }.await()
+        return execute { LibretroDroid.serializeState() }
     }
 
     suspend fun unserializeState(data: ByteArray): Boolean {
-        return dispatch { LibretroDroid.unserializeState(data) }.await()
+        return execute { LibretroDroid.unserializeState(data) }
     }
 
     suspend fun serializeSRAM(): ByteArray {
-        return dispatch { LibretroDroid.serializeSRAM() }.await()
+        return execute { LibretroDroid.serializeSRAM() }
     }
 
     suspend fun unserializeSRAM(data: ByteArray): Boolean {
-        return dispatch { LibretroDroid.unserializeSRAM(data) }.await()
+        return execute { LibretroDroid.unserializeSRAM(data) }
     }
 
-    fun setCheat(index: Int, enable: Boolean, code: String) {
-        dispatch { LibretroDroid.setCheat(index, enable, code) }
+    suspend fun setCheat(index: Int, enabled: Boolean, code: String) {
+        execute { LibretroDroid.setCheat(index, enabled, code) }
     }
 
-    fun reset() {
-        dispatch { LibretroDroid.reset() }
+    suspend fun reset() {
+        execute { LibretroDroid.reset() }
     }
 
     suspend fun getControllers(): Array<Array<Controller>> {
-        return dispatch { LibretroDroid.getControllers() }.await()
+        return execute { LibretroDroid.getControllers() }
     }
 
-    fun setControllerType(port: Int, type: Int) {
-        dispatch { LibretroDroid.setControllerType(port, type) }
+    suspend fun setControllerType(port: Int, type: Int) {
+        execute { LibretroDroid.setControllerType(port, type) }
     }
 
     suspend fun getVariables(): Array<Variable> {
-        return dispatch { LibretroDroid.getVariables() }.await()
+        return execute { LibretroDroid.getVariables() }
     }
 
-    fun updateVariables(vararg variables: Variable) {
-        dispatch { variables.forEach { LibretroDroid.updateVariable(it) } }
+    suspend fun updateVariables(vararg variables: Variable) {
+        execute { variables.forEach { LibretroDroid.updateVariable(it) } }
     }
 
     suspend fun getAvailableDisks(): Int {
-        return dispatch { LibretroDroid.availableDisks() }.await()
+        return execute { LibretroDroid.availableDisks() }
     }
 
     suspend fun getCurrentDisk(): Int {
-        return dispatch { LibretroDroid.currentDisk() }.await()
+        return execute { LibretroDroid.currentDisk() }
     }
 
-    fun changeDisk(index: Int) {
-        dispatch { LibretroDroid.changeDisk(index) }
+    suspend fun changeDisk(index: Int) {
+        execute { LibretroDroid.changeDisk(index) }
     }
 
-    fun sendKeyEvent(action: Int, keyCode: Int, port: Int) {
-        dispatch { LibretroDroid.onKeyEvent(port, action, keyCode) }
+    fun sendKeyEvent(action: Int, keyCode: Int, port: Int = 0) {
+        send { LibretroDroid.onKeyEvent(port, action, keyCode) }
     }
 
-    fun sendMotionEvent(source: Int, xAxis: Float, yAxis: Float, port: Int) {
-        dispatch { LibretroDroid.onMotionEvent(port, source, xAxis, yAxis) }
+    fun sendMotionEvent(source: Int, xAxis: Float, yAxis: Float, port: Int = 0) {
+        send { LibretroDroid.onMotionEvent(port, source, xAxis, yAxis) }
     }
 
     fun sendTouchEvent(x: Float, y: Float) {
-        dispatch { LibretroDroid.onTouchEvent(x, y) }
+        send { LibretroDroid.onTouchEvent(x, y) }
     }
 
-    private fun buildGLRenderer(): GLRenderer {
-        val renderer = GLRenderer(
-            eglSpecFactory = { eglSession },
-            eglConfigFactory = { eglSession.chooseConfig(this) }
-        )
-
-        renderer.registerEGLContextCallback(object : GLRenderer.EGLContextCallback {
-            override fun onEGLContextCreated(eglManager: EGLManager) {
-                ownerThread = Thread.currentThread()
-                val result = runCatching {
-                    check(eglManager.makeCurrent(eglManager.defaultSurface)) { "Cannot bind the default EGL surface" }
-                    createLibretroDroidSession()
-                    renderFirstFrame(eglManager)
-                    eventFlow.tryEmit(Event.Created)
-                }
-                result.onFailure(::fail)
-            }
-
-            override fun onEGLContextDestroyed(eglManager: EGLManager) {
-                val result = runCatching {
-                    check(eglManager.makeCurrent(eglManager.defaultSurface)) { "Cannot bind the default EGL surface" }
-                    LibretroDroid.destroy()
-                    synchronized(sessionLock) { activeSession = null }
-                }
-                result.onFailure(::fail)
-                nativeTeardownComplete.countDown()
-            }
-        })
-
-        return renderer
+    private fun send(action: () -> Unit) {
+        activeRenderer?.send(action = action)
     }
 
-    private fun createLibretroDroidSession() {
-        LibretroDroid.create(
-            config.glesVersion,
-            config.coreFilePath,
-            config.systemDirectory,
-            config.savesDirectory,
-            config.variables,
-            shader.toNativeShader(),
-            config.refreshRate,
-            config.preferLowLatencyAudio,
-            config.game is GameSource.VirtualFiles,
-            config.enableMicrophone,
-            false,
-            config.immersiveMode,
-            config.language,
-        )
-        LibretroDroid.setAudioEnabled(audioEnabled)
-        LibretroDroid.setFrameSpeed(frameSpeed)
-        val rect = RectF(viewport)
-        LibretroDroid.setViewport(rect.left, rect.top, rect.width(), rect.height())
-        LibretroDroid.setRumbleEnabled(config.rumbleEventsEnabled)
-        LibretroDroid.setViewportAlignment(viewportAlignment.value)
-        when (val game = config.game) {
-            is GameSource.Path -> LibretroDroid.loadGameFromPath(game.path)
-            is GameSource.Bytes -> LibretroDroid.loadGameFromBytes(game.bytes)
-            is GameSource.VirtualFiles -> LibretroDroid.loadGameFromVirtualFiles(
-                game.files.map { DetachedVirtualFile(it.virtualPath, it.fileDescriptor.detachFd()) }
-            )
-        }
-        config.saveRAMState?.let { LibretroDroid.unserializeSRAM(it) }
-        // TODO The first save loading could be loaded here.
-        LibretroDroid.onContextCreated()
-    }
-
-    private fun renderFirstFrame(eglManager: EGLManager) {
-        val surface = eglManager.eglSpec.eglCreatePBufferSurface(
-            requireNotNull(eglManager.eglConfig),
-            EGLConfigAttributes {
-                EGL14.EGL_WIDTH to 1
-                EGL14.EGL_HEIGHT to 1
-            }
-        )
-        check(surface != EGL14.EGL_NO_SURFACE) { "Cannot create the initialization EGL surface" }
-        try {
-            check(eglManager.makeCurrent(surface)) { "Cannot bind the initialization EGL surface" }
-            LibretroDroid.onSurfaceChanged(1, 1)
-            LibretroDroid.setAudioEnabled(false)
-            LibretroDroid.step(nativeCallbacks)
-        } finally {
-            LibretroDroid.setAudioEnabled(audioEnabled)
-            eglManager.makeCurrent(eglManager.defaultSurface)
-            eglManager.eglSpec.eglDestroySurface(surface)
-        }
-    }
-
-    private fun render() {
-        if (!isResumed || framePending) return
-        framePending = true
-        renderer.execute {
-            framePending = false
-            if (isResumed) renderTarget?.requestRender()
-        }
-    }
-
-    @MainThread
-    private fun stop() {
-        synchronized(sessionLock) {
-            renderTarget = null
-            renderer.stop(false)
-        }
+    private suspend fun <T> execute(action: () -> T): T {
+        return activeRenderer!!.execute(action = action)
     }
 
     private fun fail(error: Throwable) {
         if (failure != null) return
         failure = error
-        isResumed = false
-        Log.e("LibretroDroidSession", "Session failed", error)
-        errorFlow.tryEmit((error as? RetroException)?.errorCode ?: LibretroDroid.ERROR_GENERIC)
-        runOnUIThread { stop() }
+        errorEvents.tryEmit(error)
+        val failedRenderer = activeRenderer
+        runOnUIThread {
+            if (activeRenderer === failedRenderer) failedRenderer?.stop()
+        }
     }
 
-    fun <T> dispatch(block: () -> T): Deferred<T> {
-        val result = CompletableDeferred<T>()
-        val command = Runnable {
-            failure?.let {
-                result.completeExceptionally(IllegalStateException("Session failed", it))
-                return@Runnable
-            }
-            val blockResult = runCatching(block)
-                .onFailure { error ->
-                    if (error is RetroException) {
-                        fail(error)
-                    } else {
-                        Log.e("LibretroDroidSession", "Command failed", error)
-                    }
-                }
-            result.completeWith(blockResult)
+    private fun initialize(manager: EGLManager, initialSram: ByteArray? = null, initialState: InitialState? = null) {
+        LibretroDroid.create(
+            config.glesVersion.value,
+            config.coreFilePath,
+            config.systemDirectory,
+            config.savesDirectory,
+            config.variables,
+            config.shader.toNativeShader(),
+            config.refreshRate,
+            config.preferLowLatencyAudio,
+            config.game is SessionConfig.GameSource.VirtualFiles,
+            config.enableMicrophone,
+            false,
+            config.immersiveMode,
+            config.language,
+        )
+
+        LibretroDroid.setAudioEnabled(audioEnabled)
+        LibretroDroid.setFrameSpeed(frameSpeed)
+        LibretroDroid.setViewport(viewport.left, viewport.top, viewport.width(), viewport.height())
+        LibretroDroid.setRumbleEnabled(config.rumbleEventsEnabled)
+        LibretroDroid.setViewportAlignment(viewportAlignment.value)
+
+        when (val game = config.game) {
+            is SessionConfig.GameSource.Path -> LibretroDroid.loadGameFromPath(game.path)
+            is SessionConfig.GameSource.Bytes -> LibretroDroid.loadGameFromBytes(game.bytes)
+            is SessionConfig.GameSource.VirtualFiles -> LibretroDroid.loadGameFromVirtualFiles(
+                game.files.map { DetachedVirtualFile(it.virtualPath, it.fileDescriptor.detachFd()) }
+            )
         }
-        if (Thread.currentThread() === ownerThread) {
-            command.run()
-        } else synchronized(sessionLock) {
-            if (renderer.isRunning()) {
-                renderer.execute(command)
-            } else {
-                result.completeExceptionally(IllegalStateException("Session is not running"))
+
+        initialSram?.let { LibretroDroid.unserializeSRAM(it) }
+
+        LibretroDroid.onContextCreated()
+
+        initialState?.let { state ->
+            activeRenderer?.renderInitialFrame(manager)
+            if (LibretroDroid.availableDisks() > 1 && LibretroDroid.currentDisk() != state.diskIndex) {
+                LibretroDroid.changeDisk(state.diskIndex)
             }
+            LibretroDroid.unserializeState(state.data)
         }
-        return result
     }
 
-    companion object {
-        private val sessionLock = Any()
-        private var activeSession: LibretroDroidSession? = null
-    }
+    const val MOTION_SOURCE_DPAD = LibretroDroid.MOTION_SOURCE_DPAD
+    const val MOTION_SOURCE_ANALOG_LEFT = LibretroDroid.MOTION_SOURCE_ANALOG_LEFT
+    const val MOTION_SOURCE_ANALOG_RIGHT = LibretroDroid.MOTION_SOURCE_ANALOG_RIGHT
+    const val MOTION_SOURCE_POINTER = LibretroDroid.MOTION_SOURCE_POINTER
+    const val ERROR_LOAD_LIBRARY = LibretroDroid.ERROR_LOAD_LIBRARY
+    const val ERROR_LOAD_GAME = LibretroDroid.ERROR_LOAD_GAME
+    const val ERROR_GL_NOT_COMPATIBLE = LibretroDroid.ERROR_GL_NOT_COMPATIBLE
+    const val ERROR_SERIALIZATION = LibretroDroid.ERROR_SERIALIZATION
+    const val ERROR_CHEAT = LibretroDroid.ERROR_CHEAT
+    const val ERROR_GENERIC = LibretroDroid.ERROR_GENERIC
 }

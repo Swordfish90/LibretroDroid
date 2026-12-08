@@ -138,13 +138,17 @@ void Video::updateProgram() {
 }
 
 void Video::renderFrame() {
+    renderFrame(0, immersiveModeEnabled);
+}
+
+void Video::renderFrame(GLuint targetFramebuffer, bool showBackground) {
     glDisable(GL_DEPTH_TEST);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
     glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    if (immersiveModeEnabled) {
+    if (showBackground) {
         immersiveMode.renderBackground(
             videoLayout.getScreenWidth(),
             videoLayout.getScreenHeight(),
@@ -161,7 +165,7 @@ void Video::renderFrame() {
         auto passData = renderer->getPassData(i);
         auto isLastPass = i == shadersChain.size() - 1;
 
-        glBindFramebuffer(GL_FRAMEBUFFER, passData.framebuffer.value_or(0));
+        glBindFramebuffer(GL_FRAMEBUFFER, passData.framebuffer.value_or(targetFramebuffer));
 
         glViewport(
             0,
@@ -208,6 +212,14 @@ void Video::renderFrame() {
 
         glUseProgram(0);
     }
+}
+
+void Video::renderScreenshot(GLuint framebuffer, unsigned width, unsigned height) {
+    auto previousLayout = videoLayout;
+    videoLayout.updateViewportSize(Rect(0, 0, 1, 1));
+    videoLayout.updateScreenSize(width, height);
+    renderFrame(framebuffer, false);
+    videoLayout = previousLayout;
 }
 
 float Video::getScreenDensity() {

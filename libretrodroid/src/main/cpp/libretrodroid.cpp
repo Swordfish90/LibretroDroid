@@ -514,6 +514,10 @@ bool LibretroDroid::step() {
     return frameSubmitted;
 }
 
+void LibretroDroid::renderScreenshot(unsigned framebuffer, unsigned width, unsigned height) {
+    video->renderScreenshot(framebuffer, width, height);
+}
+
 float LibretroDroid::getAspectRatio() {
     float gameAspectRatio = Environment::getInstance().retrieveGameSpecificAspectRatio();
     return gameAspectRatio > 0 ? gameAspectRatio : defaultAspectRatio;

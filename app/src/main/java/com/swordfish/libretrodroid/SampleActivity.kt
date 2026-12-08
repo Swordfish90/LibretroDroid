@@ -17,20 +17,23 @@
 
 package com.swordfish.libretrodroid
 
+import android.app.ActivityManager
 import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.SurfaceView
 import android.widget.FrameLayout
+import java.io.File
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.flowWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.android.libretrodroid.R
-import com.swordfish.radialgamepad.library.RadialGamePad
-import com.swordfish.radialgamepad.library.event.Event
-import kotlinx.coroutines.flow.merge
+import com.swordfish.libretrodroid.session.LibretroDroidSession
+import com.swordfish.libretrodroid.session.SessionConfig
+import com.swordfish.libretrodroid.session.SessionConfig.GameSource
 import kotlinx.coroutines.launch
 
 class SampleActivity : AppCompatActivity() {
@@ -39,105 +42,40 @@ class SampleActivity : AppCompatActivity() {
         private val TAG_LOG = SampleActivity::class.java.simpleName
     }
 
-    private lateinit var retroView: GLRetroView
-
-    private lateinit var leftPad: RadialGamePad
-    private lateinit var rightPad: RadialGamePad
+    private val session = LibretroDroidSession
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.sample_activity)
 
-        /* Prepare config for GLRetroView */
-        val data = GLRetroViewData(this).apply {
-            /*
-             * The name of the LibRetro core to load.
-             * The typical location that libraries should be stored in is
-             * app/src/main/jniLibs/<ABI>/
-             *
-             * ABI can be arm64-v8a, armeabi-v7a, x86, or x86_64
-             */
-            coreFilePath = "libmgba_libretro_android.so"
+        val activityManager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val config = SessionConfig(
+            coreFilePath = "libmgba_libretro_android.so",
+            game = GameSource.Path(File(filesDir, "example.gba").absolutePath),
+            systemDirectory = filesDir.absolutePath,
+            savesDirectory = filesDir.absolutePath,
+            glesVersion = if (activityManager.deviceConfigurationInfo.reqGlEsVersion >= 0x30000) {
+                SessionConfig.GlesVersion.GLES_3
+            } else {
+                SessionConfig.GlesVersion.GLES_2
+            },
+            refreshRate = windowManager.defaultDisplay.refreshRate,
+        )
+        val surfaceView = SurfaceView(this).apply { keepScreenOn = true }
+        findViewById<FrameLayout>(R.id.gamecontainer).addView(
+            surfaceView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER,
+            )
+        )
 
-            /*
-             * The path to the ROM to load.
-             * Example: /data/data/<package-id>/files/example.gba
-             *
-             * Add files via
-             * 1. adb push example.gba /data/local/tmp/example.gba
-             * 2. adb shell
-             * 3. run-as package-id
-             * 4. cp /data/local/tmp/example.gba /data/data/package-id/files/example.gba
-             */
-            gameFilePath = "/data/data/com.android.gl2jni/files/example.gba"
-
-            /*
-             * Direct ROM bytes to load.
-             * This is mutually exclusive with gameFilePath.
-             */
-            gameFileBytes = null
-
-            /* (Optional) System directory */
-            systemDirectory = filesDir.absolutePath
-
-            /* (Optional) Save file directory */
-            savesDirectory = filesDir.absolutePath
-
-            /* (Optional) Variables to give the LibRetro core */
-            variables = arrayOf()
-
-            /*
-            * (Optional) SRAM state to deserialize upon init.
-            * When games save their data, they store it in their SRAM.
-            * It is necessary to preserve the SRAM upon closing the app
-            * in order to load it again later.
-            *
-            * The SRAM can be serialized to a ByteArray via serializeSRAM().
-            */
-            saveRAMState = null
-
-            /*
-             * (Optional) Shader to apply to the view.
-             *
-             * SHADER_DEFAULT:      Bilinear filtering, can cause fuzziness in retro games.
-             * SHADER_CRT:          Classic CRT scan lines.
-             * SHADER_LCD:          Grid layout, similar to Nintendo DS bottom screens.
-             * SHADER_SHARP:        Raw, unfiltered image.
-             * SHADER_UPSCALING:    Improve the quality of retro graphics.
-             */
-            shader = ShaderConfig.Default
-
-            /* (Optional) Viewport alignment to apply to the view: CENTER, TOP, BOTTOM */
-            viewportAlignment = ViewportAlignment.CENTER
-
-            /* Rumble events enabled */
-            rumbleEventsEnabled = true
-
-            /* Use low-latency audio on supported devices */
-            preferLowLatencyAudio = true
-        }
-
-        /* Initialize the main emulator view */
-        retroView = GLRetroView(this, data)
-
-        lifecycle.addObserver(retroView)
-
-        /* Get the FrameLayout to house the GLRetroView */
-        val frameLayout = findViewById<FrameLayout>(R.id.gamecontainer)
-
-        /* Add and center the GLRetroView */
-        frameLayout.addView(retroView)
-        retroView.layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-
-        initializeVirtualGamePad()
+        session.create(config)
+        session.attach(surfaceView)
 
         lifecycleScope.launch {
-            retroView.getRumbleEvents()
+            session.rumbleEvents
                 .flowWithLifecycle(lifecycle, Lifecycle.State.RESUMED)
                 .collect {
                     handleRumbleEvent(it)
@@ -145,26 +83,41 @@ class SampleActivity : AppCompatActivity() {
         }
     }
 
-    /* Pipe motion events to the GLRetroView */
+    override fun onStart() {
+        super.onStart()
+        session.start()
+    }
+
+    override fun onStop() {
+        session.stop()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        session.detach()
+        session.destroy()
+        super.onDestroy()
+    }
+
     override fun onGenericMotionEvent(event: MotionEvent?): Boolean {
         if (event != null) {
             sendMotionEvent(
                 event,
-                GLRetroView.MOTION_SOURCE_DPAD,
+                LibretroDroidSession.MOTION_SOURCE_DPAD,
                 MotionEvent.AXIS_HAT_X,
                 MotionEvent.AXIS_HAT_Y,
                 0
             )
             sendMotionEvent(
                 event,
-                GLRetroView.MOTION_SOURCE_ANALOG_LEFT,
+                LibretroDroidSession.MOTION_SOURCE_ANALOG_LEFT,
                 MotionEvent.AXIS_X,
                 MotionEvent.AXIS_Y,
                 0
             )
             sendMotionEvent(
                 event,
-                GLRetroView.MOTION_SOURCE_ANALOG_RIGHT,
+                LibretroDroidSession.MOTION_SOURCE_ANALOG_RIGHT,
                 MotionEvent.AXIS_Z,
                 MotionEvent.AXIS_RZ,
                 0
@@ -173,19 +126,14 @@ class SampleActivity : AppCompatActivity() {
         return super.onGenericMotionEvent(event)
     }
 
-    /*
-     * Pipe hardware key events to the GLRetroView.
-     *
-     * WARNING: This method can override volume key events.
-     */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        retroView.sendKeyEvent(event.action, keyCode)
-        return super.onKeyDown(keyCode, event)
+        session.sendKeyEvent(event.action, keyCode)
+        return true
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        retroView.sendKeyEvent(event.action, keyCode)
-        return super.onKeyUp(keyCode, event)
+        session.sendKeyEvent(event.action, keyCode)
+        return true
     }
 
     private fun sendMotionEvent(
@@ -195,7 +143,7 @@ class SampleActivity : AppCompatActivity() {
             yAxis: Int,
             port: Int
     ) {
-        retroView.sendMotionEvent(
+        session.sendMotionEvent(
             source,
             event.getAxisValue(xAxis),
             event.getAxisValue(yAxis),
@@ -203,37 +151,7 @@ class SampleActivity : AppCompatActivity() {
         )
     }
 
-    private fun handleEvent(event: Event) {
-        when (event) {
-            is Event.Button -> retroView.sendKeyEvent(event.action, event.id)
-            is Event.Direction -> retroView.sendMotionEvent(event.id, event.xAxis, event.yAxis)
-        }
-    }
-
     private fun handleRumbleEvent(rumbleEvent: RumbleEvent) {
         Log.i(TAG_LOG, "Received rumble event: $rumbleEvent")
-    }
-
-    private fun initializeVirtualGamePad() {
-        leftPad = RadialGamePad(VirtualGamePadConfigs.RETRO_PAD_LEFT, 8f, this)
-        rightPad = RadialGamePad(VirtualGamePadConfigs.RETRO_PAD_RIGHT, 8f,this)
-
-        // We want the pad anchored to the bottom of the screen
-        leftPad.gravityX = -1f
-        leftPad.gravityY = 1f
-
-        rightPad.gravityX = 1f
-        rightPad.gravityY = 1f
-
-        findViewById<FrameLayout>(R.id.leftcontainer).addView(leftPad)
-        findViewById<FrameLayout>(R.id.rightcontainer).addView(rightPad)
-
-        lifecycleScope.launch {
-            merge(leftPad.events(), rightPad.events())
-                .flowWithLifecycle(lifecycle, Lifecycle.State.RESUMED)
-                .collect {
-                    handleEvent(it)
-                }
-        }
     }
 }
