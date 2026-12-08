@@ -18,7 +18,10 @@
 package com.swordfish.libretrodroid;
 
 import java.util.List;
+import androidx.annotation.RestrictTo;
 
+/** JNI calls must run on the session's GL thread. */
+@RestrictTo(RestrictTo.Scope.LIBRARY)
 public class LibretroDroid {
 
     static {
@@ -99,13 +102,20 @@ public class LibretroDroid {
     public static native void loadGameFromVirtualFiles(List<DetachedVirtualFile> virtualFiles);
     public static native void resume();
 
-    public static native void onSurfaceCreated();
+    public static native void onContextCreated();
     public static native void onSurfaceChanged(int width, int height);
 
     public static native void pause();
     public static native void destroy();
 
-    public static native void step(GLRetroView retroView);
+    public interface NativeCallbacks {
+        void onRumbleEvent(int port, float strengthWeak, float strengthStrong);
+    }
+
+    public static native boolean step(NativeCallbacks callbacks);
+
+    public static native float getAspectRatio();
+    public static native void renderScreenshot(int framebuffer, int width, int height);
 
     public static native void reset();
 

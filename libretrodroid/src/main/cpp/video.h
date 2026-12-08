@@ -30,6 +30,8 @@
 
 namespace libretrodroid {
 
+class SharedContext;
+
 class Video {
 public:
 
@@ -41,6 +43,7 @@ public:
         bool useStencil;
         int openglESVersion;
         int pixelFormat;
+        SharedContext* sharedContext = nullptr;
     };
 
     struct ShaderChainEntry {
@@ -58,7 +61,6 @@ public:
         ShaderManager::Config shaderConfig,
         bool bottomLeftOrigin,
         float rotation,
-        bool skipDuplicateFrames,
         bool immersiveMode,
         Rect viewportRect,
         ImmersiveMode::Config immersiveModeConfig,
@@ -76,16 +78,13 @@ public:
     void updateShaderType(ShaderManager::Config shaderConfig);
 
     void renderFrame();
+    void renderScreenshot(GLuint framebuffer, unsigned width, unsigned height);
 
     void onNewFrame(const void *data, unsigned width, unsigned height, size_t pitch);
 
     uintptr_t getCurrentFramebuffer() {
         return renderer->getFramebuffer();
     };
-
-    bool rendersInVideoCallback() {
-        return renderer->rendersInVideoCallback();
-    }
 
 private:
     void updateProgram();
@@ -96,14 +95,14 @@ private:
 
     void initializeRenderer(RenderingOptions renderingOptions);
 
+    void renderFrame(GLuint targetFramebuffer, bool showBackground);
+
 private:
     ShaderManager::Config requestedShaderConfig = ShaderManager::Config {
         ShaderManager::Type::SHADER_DEFAULT
     };
     std::optional<ShaderManager::Config> loadedShaderType = std::nullopt;
 
-    bool isDirty = false;
-    bool skipDuplicateFrames = false;
 
     std::vector<ShaderChainEntry> shadersChain;
 

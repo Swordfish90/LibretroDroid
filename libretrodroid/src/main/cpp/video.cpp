@@ -138,16 +138,17 @@ void Video::updateProgram() {
 }
 
 void Video::renderFrame() {
-    if (skipDuplicateFrames && !isDirty) return;
-    isDirty = false;
+    renderFrame(0, immersiveModeEnabled);
+}
 
+void Video::renderFrame(GLuint targetFramebuffer, bool showBackground) {
     glDisable(GL_DEPTH_TEST);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
     glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    if (immersiveModeEnabled) {
+    if (showBackground) {
         immersiveMode.renderBackground(
             videoLayout.getScreenWidth(),
             videoLayout.getScreenHeight(),
@@ -164,7 +165,7 @@ void Video::renderFrame() {
         auto passData = renderer->getPassData(i);
         auto isLastPass = i == shadersChain.size() - 1;
 
-        glBindFramebuffer(GL_FRAMEBUFFER, passData.framebuffer.value_or(0));
+        glBindFramebuffer(GL_FRAMEBUFFER, passData.framebuffer.value_or(targetFramebuffer));
 
         glViewport(
             0,
@@ -213,6 +214,14 @@ void Video::renderFrame() {
     }
 }
 
+void Video::renderScreenshot(GLuint framebuffer, unsigned width, unsigned height) {
+    auto previousLayout = videoLayout;
+    videoLayout.updateViewportSize(Rect(0, 0, 1, 1));
+    videoLayout.updateScreenSize(width, height);
+    renderFrame(framebuffer, false);
+    videoLayout = previousLayout;
+}
+
 float Video::getScreenDensity() {
     return std::min(videoLayout.getScreenWidth() / getTextureWidth(), videoLayout.getScreenHeight() / getTextureHeight());
 }
@@ -228,7 +237,6 @@ float Video::getTextureHeight() {
 void Video::onNewFrame(const void *data, unsigned width, unsigned height, size_t pitch) {
     if (data != nullptr) {
         renderer->onNewFrame(data, width, height, pitch);
-        isDirty = true;
     }
 }
 
@@ -258,14 +266,12 @@ Video::Video(
     ShaderManager::Config shaderConfig,
     bool bottomLeftOrigin,
     float rotation,
-    bool skipDuplicateFrames,
     bool immersiveModeEnabled,
     Rect viewportRect,
     ImmersiveMode::Config immersiveModeConfig,
     unsigned int viewportAlignment
 ) :
     requestedShaderConfig(std::move(shaderConfig)),
-    skipDuplicateFrames(skipDuplicateFrames),
     immersiveModeEnabled(immersiveModeEnabled),
     immersiveMode(immersiveModeConfig),
     videoLayout(bottomLeftOrigin, rotation, viewportRect, viewportAlignment) {
@@ -298,7 +304,8 @@ void Video::initializeRenderer(RenderingOptions renderingOptions) {
             renderingOptions.height,
             renderingOptions.useDepth,
             renderingOptions.useStencil,
-            std::move(shaders)
+            std::move(shaders),
+            renderingOptions.sharedContext
         );
     } else {
         if (renderingOptions.openglESVersion >= 3) {
