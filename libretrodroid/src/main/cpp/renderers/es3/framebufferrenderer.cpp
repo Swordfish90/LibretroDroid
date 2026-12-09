@@ -64,7 +64,7 @@ void FramebufferRenderer::initializeBuffers() {
     );
 
     if (sharedContext) {
-        sharedContext->bindCore();
+        SharedContext::Scope context(sharedContext, SharedContext::Target::Core);
         GLint previousFramebuffer;
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousFramebuffer);
         if (!coreFramebuffer) glGenFramebuffers(1, &coreFramebuffer);
@@ -79,7 +79,6 @@ void FramebufferRenderer::initializeBuffers() {
 
         auto status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousFramebuffer);
-        sharedContext->bindFrontend();
         if (status != GL_FRAMEBUFFER_COMPLETE) {
             throw std::runtime_error("Cannot create the core framebuffer");
         }

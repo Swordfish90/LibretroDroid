@@ -135,6 +135,7 @@ void LibretroDroid::setControllerType(unsigned int port, unsigned int type) {
 }
 
 bool LibretroDroid::unserializeState(int8_t *data, size_t size) {
+    SharedContext::Scope context(sharedContext.get(), SharedContext::Target::Core);
     return core->retro_unserialize(data, size);
 }
 
@@ -206,12 +207,11 @@ void LibretroDroid::onContextCreated() {
 
     video = std::unique_ptr<Video>(newVideo);
 
-    if (sharedContext) sharedContext->bindCore();
+    SharedContext::Scope context(sharedContext.get(), SharedContext::Target::Core);
     if (Environment::getInstance().getHwContextReset() != nullptr) {
         Environment::getInstance().getHwContextReset()();
     }
     initializationStage = InitializationStage::GraphicsInitialized;
-    if (sharedContext) sharedContext->bindFrontend();
 }
 
 void LibretroDroid::onMotionEvent(
@@ -415,26 +415,25 @@ void LibretroDroid::destroy() {
     if (audio) audio->stop();
     input = nullptr;
 
-    if (sharedContext) sharedContext->bindCore();
-
-    switch (initializationStage) {
-        case InitializationStage::GraphicsInitialized:
-            onContextDestroyed();
-            initializationStage = InitializationStage::GameLoaded;
-            [[fallthrough]];
-        case InitializationStage::GameLoaded:
-            core->retro_unload_game();
-            initializationStage = InitializationStage::CoreInitialized;
-            [[fallthrough]];
-        case InitializationStage::CoreInitialized:
-            core->retro_deinit();
-            initializationStage = InitializationStage::New;
-            [[fallthrough]];
-        case InitializationStage::New:
-            break;
+    {
+        SharedContext::Scope context(sharedContext.get(), SharedContext::Target::Core);
+        switch (initializationStage) {
+            case InitializationStage::GraphicsInitialized:
+                onContextDestroyed();
+                initializationStage = InitializationStage::GameLoaded;
+                [[fallthrough]];
+            case InitializationStage::GameLoaded:
+                core->retro_unload_game();
+                initializationStage = InitializationStage::CoreInitialized;
+                [[fallthrough]];
+            case InitializationStage::CoreInitialized:
+                core->retro_deinit();
+                initializationStage = InitializationStage::New;
+                [[fallthrough]];
+            case InitializationStage::New:
+                break;
+        }
     }
-
-    if (sharedContext) sharedContext->bindFrontend();
 
     video = nullptr;
     sharedContext = nullptr;
@@ -480,11 +479,12 @@ bool LibretroDroid::step() {
         fpsSync->wait();
     }
 
-    if (sharedContext) sharedContext->bindCore();
-    for (size_t i = 0; i < frames * frameSpeed; i++) {
-        core->retro_run();
+    {
+        SharedContext::Scope context(sharedContext.get(), SharedContext::Target::Core);
+        for (size_t i = 0; i < frames * frameSpeed; i++) {
+            core->retro_run();
+        }
     }
-    if (sharedContext) sharedContext->bindFrontend();
 
     if (rumble && rumbleEnabled) {
         rumble->fetchFromEnvironment();
@@ -559,10 +559,9 @@ void LibretroDroid::handleVideoRefresh(
 ) {
     if (video && data != nullptr) {
         frameSubmitted = true;
-        if (sharedContext) sharedContext->bindFrontend();
+        SharedContext::Scope context(sharedContext.get(), SharedContext::Target::Frontend);
         video->onNewFrame(data, width, height, pitch);
         video->renderFrame();
-        if (sharedContext) sharedContext->bindCore();
     }
 }
 
@@ -593,10 +592,12 @@ uintptr_t LibretroDroid::handleGetCurrentFrameBuffer() {
 }
 
 void LibretroDroid::reset() {
+    SharedContext::Scope context(sharedContext.get(), SharedContext::Target::Core);
     core->retro_reset();
 }
 
 std::vector<int8_t> LibretroDroid::serializeState() {
+    SharedContext::Scope context(sharedContext.get(), SharedContext::Target::Core);
     size_t size = core->retro_serialize_size();
     std::vector<int8_t> data(size);
     auto result = core->retro_serialize(data.data(), data.size());
