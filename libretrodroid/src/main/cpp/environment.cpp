@@ -267,8 +267,9 @@ bool Environment::handle_callback_environment(unsigned cmd, void *data) {
             return environment_handle_set_hw_render(static_cast<struct retro_hw_render_callback*>(data));
 
         case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
-            useSharedContext = useHWAcceleration;
-            return useSharedContext;
+            LOGD("Called RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT");
+            useSharedContext = true;
+            return true;
 
         case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
             LOGD("Called RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE");
@@ -487,5 +488,5 @@ void Environment::setEnableMicrophone(bool value) {
 }
 
 bool Environment::isUseSharedContext() const {
-    return this->useSharedContext;
+    return useHWAcceleration && useSharedContext;
 }

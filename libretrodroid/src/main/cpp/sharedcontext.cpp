@@ -1,4 +1,5 @@
 #include "sharedcontext.h"
+#include "log.h"
 
 #include <stdexcept>
 
@@ -32,20 +33,27 @@ SharedContext::~SharedContext() {
     }
 }
 
-void SharedContext::bind(EGLContext context) {
-    if (eglGetCurrentContext() == context) return;
-    auto result = eglMakeCurrent(
-        display,
-        eglGetCurrentSurface(EGL_DRAW),
-        eglGetCurrentSurface(EGL_READ),
-        context
-    );
-    if (!result) {
+SharedContext::Scope::Scope(SharedContext* sharedContext, Target target) {
+    if (!sharedContext) return;
+    display = eglGetCurrentDisplay();
+    previousContext = eglGetCurrentContext();
+    drawSurface = eglGetCurrentSurface(EGL_DRAW);
+    readSurface = eglGetCurrentSurface(EGL_READ);
+    EGLContext nextContext = target == Target::Core ? sharedContext->core : sharedContext->frontend;
+    if (previousContext != nextContext &&
+        !eglMakeCurrent(sharedContext->display, drawSurface, readSurface, nextContext)) {
         throw std::runtime_error("Cannot switch EGL context");
     }
 }
 
-void SharedContext::bindCore() { bind(core); }
-void SharedContext::bindFrontend() { bind(frontend); }
+SharedContext::Scope::~Scope() {
+    if (display != EGL_NO_DISPLAY &&
+        (eglGetCurrentContext() != previousContext ||
+         eglGetCurrentSurface(EGL_DRAW) != drawSurface ||
+         eglGetCurrentSurface(EGL_READ) != readSurface) &&
+        !eglMakeCurrent(display, drawSurface, readSurface, previousContext)) {
+        LOGE("Cannot restore EGL context");
+    }
+}
 
 } // namespace libretrodroid

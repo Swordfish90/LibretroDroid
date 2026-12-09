@@ -10,11 +10,23 @@ class SharedContext {
 public:
     SharedContext();
     ~SharedContext();
-    void bindCore();
-    void bindFrontend();
+    enum class Target { Core, Frontend };
+
+    class Scope {
+    public:
+        Scope(SharedContext* sharedContext, Target target);
+        ~Scope();
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+    private:
+        EGLDisplay display = EGL_NO_DISPLAY;
+        EGLContext previousContext = EGL_NO_CONTEXT;
+        EGLSurface drawSurface = EGL_NO_SURFACE;
+        EGLSurface readSurface = EGL_NO_SURFACE;
+    };
 
 private:
-    void bind(EGLContext context);
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLContext frontend = EGL_NO_CONTEXT;
     EGLContext core = EGL_NO_CONTEXT;
