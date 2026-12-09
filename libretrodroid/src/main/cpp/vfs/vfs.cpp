@@ -239,7 +239,7 @@ struct retro_vfs_file_handle* VFS::virtualOpen(const char *path, unsigned int mo
 
     LOGV("VFS Virtual file size: %zu", size);
 
-    stream->fd = duplicateFD;
+    stream->fd = 0;
     stream->hints = hints;
     stream->size = size;
     stream->buf = nullptr;
