@@ -42,7 +42,7 @@ SharedContext::Scope::Scope(SharedContext* sharedContext, Target target) {
     EGLContext nextContext = target == Target::Core ? sharedContext->core : sharedContext->frontend;
     if (previousContext != nextContext &&
         !eglMakeCurrent(sharedContext->display, drawSurface, readSurface, nextContext)) {
-        throw std::runtime_error("Cannot switch EGL context");
+        LOGE("Cannot switch to %s EGL context: 0x%x",target == Target::Core ? "core" : "frontend", eglGetError());
     }
 }
 

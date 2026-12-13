@@ -261,7 +261,13 @@ object LibretroDroidSession {
             if (LibretroDroid.availableDisks() > 1 && LibretroDroid.currentDisk() != state.diskIndex) {
                 LibretroDroid.changeDisk(state.diskIndex)
             }
-            LibretroDroid.unserializeState(state.data)
+
+            for (attempt in 0 until 4) {
+                Thread.sleep(state.restoreDelayMillis)
+                if (LibretroDroid.unserializeState(state.data)) {
+                    break
+                }
+            }
         }
     }
 

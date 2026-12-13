@@ -35,5 +35,3 @@ data class SessionConfig(
         data class VirtualFiles(val files: List<VirtualFile>) : GameSource
     }
 }
-
-data class InitialState(val data: ByteArray, val diskIndex: Int = 0)
