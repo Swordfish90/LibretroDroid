@@ -12,9 +12,7 @@ import com.swordfish.libretrodroid.KtUtils.awaitUninterruptibly
 import com.swordfish.libretrodroid.KtUtils.runOnUIThread
 import com.swordfish.libretrodroid.LibretroDroid
 import com.swordfish.libretrodroid.RumbleEvent
-import com.swordfish.libretrodroid.ShaderConfig
 import com.swordfish.libretrodroid.Variable
-import com.swordfish.libretrodroid.ViewportAlignment
 import com.swordfish.libretrodroid.toNativeShader
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -50,17 +48,9 @@ object LibretroDroidSession {
         send { LibretroDroid.setFrameSpeed(value) }
     }
 
-    var shader: ShaderConfig by Delegates.observable(ShaderConfig.Default) { _, _, value ->
-        send { LibretroDroid.setShaderConfig(value.toNativeShader()) }
-    }
-
     var viewport: RectF by Delegates.observable(RectF(0f, 0f, 1f, 1f)) { _, _, value ->
         val rect = RectF(value)
         send { LibretroDroid.setViewport(rect.left, rect.top, rect.width(), rect.height()) }
-    }
-
-    var viewportAlignment: ViewportAlignment by Delegates.observable(ViewportAlignment.CENTER) { _, _, value ->
-        send { LibretroDroid.setViewportAlignment(value.value) }
     }
 
     @MainThread
@@ -73,12 +63,6 @@ object LibretroDroidSession {
         this.config = config
 
         teardown = CountDownLatch(1)
-        audioEnabled = true
-        frameSpeed = 1
-        shader = config.shader
-        viewport = RectF(0f, 0f, 1f, 1f)
-        viewportAlignment = config.viewportAlignment
-
         mutableState.value = SessionState.Initializing
 
         val renderer = LibretroDroidRenderer(config.glesVersion, callbacks, ::fail)
@@ -245,7 +229,7 @@ object LibretroDroidSession {
         LibretroDroid.setFrameSpeed(frameSpeed)
         LibretroDroid.setViewport(viewport.left, viewport.top, viewport.width(), viewport.height())
         LibretroDroid.setRumbleEnabled(config.rumbleEventsEnabled)
-        LibretroDroid.setViewportAlignment(viewportAlignment.value)
+        LibretroDroid.setViewportAlignment(config.viewportAlignment.value)
 
         when (val game = config.game) {
             is SessionConfig.GameSource.Path -> LibretroDroid.loadGameFromPath(game.path)
