@@ -16,30 +16,30 @@ import com.swordfish.libretrodroid.ShaderConfig
 import com.swordfish.libretrodroid.Variable
 import com.swordfish.libretrodroid.ViewportAlignment
 import com.swordfish.libretrodroid.toNativeShader
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.CountDownLatch
 import kotlin.properties.Delegates
 
 object LibretroDroidSession {
     private lateinit var config: SessionConfig
     private var teardown = CountDownLatch(1)
-    private val errorEvents = MutableSharedFlow<Throwable>(replay = 1)
+    private val mutableState = MutableStateFlow<SessionState>(SessionState.Closed)
     private val rumble = MutableSharedFlow<RumbleEvent>(
         extraBufferCapacity = 16,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
-    val errors = errorEvents.asSharedFlow()
     val rumbleEvents = rumble.asSharedFlow()
+    val state = mutableState.asStateFlow()
 
     private val callbacks = LibretroDroid.NativeCallbacks { port, weak, strong ->
         rumble.tryEmit(RumbleEvent(port, weak, strong))
     }
     @Volatile private var activeRenderer: LibretroDroidRenderer? = null
 
-    @Volatile private var failure: Throwable? = null
     private lateinit var eglManager: EGLManager
 
     var audioEnabled: Boolean by Delegates.observable(true) { _, _, value ->
@@ -63,7 +63,6 @@ object LibretroDroidSession {
         send { LibretroDroid.setViewportAlignment(value.value) }
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     @MainThread
     fun create(
         config: SessionConfig,
@@ -74,13 +73,13 @@ object LibretroDroidSession {
         this.config = config
 
         teardown = CountDownLatch(1)
-        failure = null
         audioEnabled = true
         frameSpeed = 1
         shader = config.shader
         viewport = RectF(0f, 0f, 1f, 1f)
         viewportAlignment = config.viewportAlignment
-        errorEvents.resetReplayCache()
+
+        mutableState.value = SessionState.Initializing
 
         val renderer = LibretroDroidRenderer(config.glesVersion, callbacks, ::fail)
         renderer.registerEGLContextCallback(object : GLRenderer.EGLContextCallback {
@@ -89,6 +88,7 @@ object LibretroDroidSession {
                 try {
                     eglManager.makeCurrent(eglManager.defaultSurface)
                     initialize(eglManager, initialSram, initialState)
+                    mutableState.value = SessionState.Ready
                 } catch (error: Throwable) {
                     fail(error)
                 }
@@ -115,6 +115,7 @@ object LibretroDroidSession {
         currentRenderer.stop()
         teardown.awaitUninterruptibly()
         activeRenderer = null
+        mutableState.value = SessionState.Closed
     }
 
     @MainThread
@@ -212,9 +213,11 @@ object LibretroDroidSession {
     }
 
     private fun fail(error: Throwable) {
-        if (failure != null) return
-        failure = error
-        errorEvents.tryEmit(error)
+        val current = mutableState.value
+        if (current is SessionState.Failed) return
+
+        mutableState.value = SessionState.Failed(error)
+
         val failedRenderer = activeRenderer
         runOnUIThread {
             if (activeRenderer === failedRenderer) failedRenderer?.stop()
