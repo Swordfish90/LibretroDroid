@@ -19,6 +19,7 @@
 
 #include <unistd.h>
 #include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <sys/stat.h>
 
@@ -275,8 +276,10 @@ int VFS::virtualStat(const char *path, int64_t *size) {
 }
 
 VFSFile* VFS::findVirtualFile(const char *path) {
+    if (path == nullptr) return nullptr;
+    const std::filesystem::path requestedPath(path);
     for (auto& virtualFile : virtualFiles) {
-        if (strcmp(path, virtualFile.getFileName().data()) == 0) {
+        if (requestedPath == std::filesystem::path(virtualFile.getFileName())) {
             return &virtualFile;
         }
     }
