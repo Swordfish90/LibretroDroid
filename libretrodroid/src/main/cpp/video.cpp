@@ -142,6 +142,7 @@ void Video::renderFrame() {
 }
 
 void Video::renderFrame(GLuint targetFramebuffer, bool showBackground) {
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
     glDisable(GL_DEPTH_TEST);
 
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
