@@ -6,12 +6,12 @@ group='com.github.Swordfish90'
 
 android {
     namespace = "com.swordfish.libretrodroid"
-    compileSdkVersion 34
+    compileSdkVersion 35
     buildToolsVersion "34.0.0"
 
 
     defaultConfig {
-        minSdkVersion 21
+        minSdkVersion 24
         targetSdkVersion 31
         versionCode 1
         versionName "1.0"
@@ -72,5 +72,5 @@ dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
     implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk7:$kotlin_version"
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.5.1'
-    implementation 'androidx.graphics:graphics-core:1.0.4'
+    implementation 'androidx.graphics:graphics-core:1.1.0-beta01'
 }
